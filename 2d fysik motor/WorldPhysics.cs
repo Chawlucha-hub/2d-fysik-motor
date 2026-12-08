@@ -38,6 +38,12 @@ namespace _2d_fysik_motor
         // Stegar fysiken framåt och hanterar kroppskollisioner för en bildruta.
         public void Step(float deltaTime, float screenWidth, float screenHeight)
         {
+
+            if (deltaTime <= 0f)
+                return;
+
+
+            deltaTime = MathF.Min(deltaTime, 0.05f);
             // Säkerställer att de statiska väggarna matchar fönstrets storlek.
             UpdateScreenWalls(screenWidth, screenHeight);
 
@@ -51,18 +57,21 @@ namespace _2d_fysik_motor
 
                 body.Update(deltaTime);
             }
-
-            // Testar varje par av kroppar en gång och löser eventuella kollisioner.
-            for (int i = 0; i < Bodies.Count; i++)
+            const int solverIterations = 6;
+            for (int iteration = 0; iteration < solverIterations; iteration++)
             {
-                for (int j = i + 1; j < Bodies.Count; j++)
+                // Testar varje par av kroppar en gång och löser eventuella kollisioner.
+                for (int i = 0; i < Bodies.Count; i++)
                 {
-                    PhysicsObject a = Bodies[i];
-                    PhysicsObject b = Bodies[j];
-
-                    if (TryGetCollision(a, b, out Vector2D normal, out float penetration, out Vector2D contactPoint))
+                    for (int j = i + 1; j < Bodies.Count; j++)
                     {
-                        ResolveCollision(a, b, normal, penetration, contactPoint);
+                        PhysicsObject a = Bodies[i];
+                        PhysicsObject b = Bodies[j];
+
+                        if (TryGetCollision(a, b, out Vector2D normal, out float penetration, out Vector2D contactPoint))
+                        {
+                            ResolveCollision(a, b, normal, penetration, contactPoint);
+                        }
                     }
                 }
             }
@@ -70,6 +79,9 @@ namespace _2d_fysik_motor
             // Testar kropparna mot de statiska väggarna runt fönstret.
             foreach (PhysicsObject body in Bodies)
             {
+                if (body.IsStatic)
+                    continue;
+
                 foreach (PhysicsObject wall in _screenWalls)
                 {
                     if (TryGetCollision(body, wall, out Vector2D normal, out float penetration, out Vector2D contactPoint))
@@ -84,7 +96,7 @@ namespace _2d_fysik_motor
             if (width == _wallScreenWidth && height == _wallScreenHeight)
                 return;
 
-            const float thickness = 20f;
+            const float thickness = 500f;
             _screenWalls.Clear();
             _screenWalls.Add(new PhysicsObject(new Vector2D(-thickness / 2f, height / 2f), 0f, 1f, 0f, null, thickness, height + thickness * 2f, ObjectType.Box));
             _screenWalls.Add(new PhysicsObject(new Vector2D(width + thickness / 2f, height / 2f), 0f, 1f, 0f, null, thickness, height + thickness * 2f, ObjectType.Box));
@@ -112,9 +124,10 @@ namespace _2d_fysik_motor
             Vector2D relativeVelocity = velocityB - velocityA;
             float velocityAlongNormal = Vector2D.Dot(relativeVelocity, normal);
 
-            // Positionskorrigering: 80 % och en liten tillåten överlappning (slop).
-            const float correctionPercent = 0.8f;
+            // Positionskorrigering: 40 % per iteration (eftersom vi kör 6 iterationer).
+            const float correctionPercent = 0.4f;
             const float slop = 0.5f;
+           
             float correctionDepth = MathF.Max(penetration - slop, 0f);
             Vector2D correction = normal * (correctionDepth * correctionPercent / totalInverseMass);
             if (!a.IsStatic) a.Position -= correction * a.InverseMass;
@@ -160,10 +173,28 @@ namespace _2d_fysik_motor
             float frictionImpulseMagnitude = tangentDenominator > 0f
                 ? -Vector2D.Dot(relativeVelocity, tangent) / tangentDenominator
                 : 0f;
-            float frictionCoefficient = MathF.Sqrt(a.Friction * b.Friction);
+            float frictionCoefficient = MathF.Sqrt(MathF.Max(0f, a.Friction * b.Friction));
             float maxFrictionImpulse = normalImpulseMagnitude * frictionCoefficient;
             frictionImpulseMagnitude = Math.Clamp(frictionImpulseMagnitude, -maxFrictionImpulse, maxFrictionImpulse);
             Vector2D frictionImpulse = tangent * frictionImpulseMagnitude;
+            // Rullmotstånd: bromsar gungning och rullning proportionellt mot kontaktkraften.
+            float totalInverseInertia = a.InverseInertia + b.InverseInertia;
+            if (totalInverseInertia > 0f && frictionCoefficient > 0f)
+            {
+                const float rollingResistanceFactor = 0.15f;
+                float leverArm = MathF.Max(
+                    a.IsStatic ? 0f : rA.Length(),
+                    b.IsStatic ? 0f : rB.Length());
+
+                float relativeAngularVelocity = b.AngularVelocity - a.AngularVelocity;
+                float rollingImpulse = -relativeAngularVelocity / totalInverseInertia;
+                float maxRollingImpulse = normalImpulseMagnitude * frictionCoefficient * leverArm * rollingResistanceFactor;
+
+                rollingImpulse = Math.Clamp(rollingImpulse, -maxRollingImpulse, maxRollingImpulse);
+
+                if (!a.IsStatic) a.AngularVelocity -= rollingImpulse * a.InverseInertia;
+                if (!b.IsStatic) b.AngularVelocity += rollingImpulse * b.InverseInertia;
+            }
 
             ApplyCollisionImpulse(a, -1f, rA, frictionImpulse);
             ApplyCollisionImpulse(b, 1f, rB, frictionImpulse);
@@ -266,16 +297,14 @@ namespace _2d_fysik_motor
                     body.Position.Y + localX * sin + localY * cos
                 );
 
-                
+
 
                 // Rita bågens kant.
-                Raylib.DrawLine(
-                    (int)previous.X,
-                    (int)previous.Y,
-                    (int)current.X,
-                    (int)current.Y,
-                    Color.DarkPurple
-                );
+                Raylib.DrawLineV(
+    new Vector2(previous.X, previous.Y),
+    new Vector2(current.X, current.Y),
+    Color.DarkPurple
+);
 
                 previous = current;
             }
@@ -353,27 +382,94 @@ namespace _2d_fysik_motor
             if (a.objectType == ObjectType.Ball &&
      b.objectType == ObjectType.Ball)
             {
-                Vector2D direction = b.Position - a.Position;
+                Vector2D centerDiff = b.Position - a.Position;
+                float distance = centerDiff.Length();
 
-                float distance = direction.Length();
+                Vector2D centerDir = distance < 0.0001f ? new Vector2D(1f, 0f) : centerDiff / distance;
 
-                if (distance < 0.0001f)
-                    direction = new Vector2D(1f, 0f);
-                else
-                    direction /= distance;
+                float baseAngle = MathF.Atan2(centerDir.Y, centerDir.X);
+                float bestAngle = baseAngle;
+                float minOverlap = float.MaxValue;
 
-                float radiusA = GetEllipseSupportRadius(a, direction);
-                float radiusB = GetEllipseSupportRadius(b, direction * -1f);
+                const int coarseSteps = 16;
+                for (int i = 0; i <= coarseSteps; i++)
+                {
+                    float angle = baseAngle - MathF.PI * 0.5f + (MathF.PI * i / coarseSteps);
+                    Vector2D axis = new Vector2D(MathF.Cos(angle), MathF.Sin(angle));
 
-                float overlap = radiusA + radiusB - distance;
+                    float radiusA = GetEllipseSupportRadius(a, axis);
+                    float radiusB = GetEllipseSupportRadius(b, axis * -1f);
+                    float overlap = radiusA + radiusB - Vector2D.Dot(centerDiff, axis);
 
-                if (overlap <= 0f)
+                    if (overlap <= 0f)
+                        return false; // Separerande axel hittad – ingen kollision.
+
+                    if (overlap < minOverlap)
+                    {
+                        minOverlap = overlap;
+                        bestAngle = angle;
+                    }
+                }
+
+                // 2. Exakt ekvationslösning med Newtons metod på O'(vinkel) = 0.
+                static void GetEllipseDerivatives(PhysicsObject body, float angle, out float g, out float gPrime, out float gDoublePrime)
+                {
+                    float alpha = angle - body.Rotation;
+                    float cos = MathF.Cos(alpha);
+                    float sin = MathF.Sin(alpha);
+                    float cos2 = cos * cos;
+                    float sin2 = sin * sin;
+
+                    float a2 = body.HalfWidth * body.HalfWidth;
+                    float b2 = body.HalfHeight * body.HalfHeight;
+                    float diff = a2 - b2;
+
+                    g = MathF.Sqrt(a2 * cos2 + b2 * sin2);
+                    if (g < 0.0001f)
+                    {
+                        gPrime = 0f;
+                        gDoublePrime = 0f;
+                        return;
+                    }
+
+                    gPrime = -(diff * sin * cos) / g;
+                    gDoublePrime = -(diff * (a2 * cos2 * cos2 - b2 * sin2 * sin2)) / (g * g * g);
+                }
+
+                for (int iter = 0; iter < 6; iter++)
+                {
+                    GetEllipseDerivatives(a, bestAngle, out _, out float gPrimeA, out float gDoublePrimeA);
+                    GetEllipseDerivatives(b, bestAngle, out _, out float gPrimeB, out float gDoublePrimeB);
+
+                    float cosAngle = MathF.Cos(bestAngle);
+                    float sinAngle = MathF.Sin(bestAngle);
+
+                    // Första- och andraderivatan av överlappsfunktionen O(vinkel).
+                    float oPrime = gPrimeA + gPrimeB + (centerDiff.X * sinAngle - centerDiff.Y * cosAngle);
+                    float oDoublePrime = gDoublePrimeA + gDoublePrimeB + (centerDiff.X * cosAngle + centerDiff.Y * sinAngle);
+
+                    if (MathF.Abs(oDoublePrime) < 0.0001f)
+                        break;
+
+                    float step = Math.Clamp(oPrime / oDoublePrime, -0.5f, 0.5f);
+                    bestAngle -= step;
+
+                    if (MathF.Abs(step) < 0.00001f)
+                        break;
+                }
+
+                // 3. Beräkna slutgiltig normal, penetration och kontaktpunkt vid den exakta vinkeln.
+                normal = new Vector2D(MathF.Cos(bestAngle), MathF.Sin(bestAngle));
+                float finalRadiusA = GetEllipseSupportRadius(a, normal);
+                float finalRadiusB = GetEllipseSupportRadius(b, normal * -1f);
+                penetration = finalRadiusA + finalRadiusB - Vector2D.Dot(centerDiff, normal);
+
+                if (penetration <= 0f)
                     return false;
 
-                normal = direction;
-                penetration = overlap;
-
-                contactPoint = GetEllipseSupportPoint(a, direction);
+                Vector2D pointOnA = GetEllipseSupportPoint(a, normal);
+                Vector2D pointOnB = GetEllipseSupportPoint(b, normal * -1f);
+                contactPoint = (pointOnA + pointOnB) * 0.5f;
 
                 return true;
             }
@@ -381,104 +477,187 @@ namespace _2d_fysik_motor
             // ---------------------------------
             // CIRKEL MOT BOX
             // ---------------------------------
+          
             if (a.objectType != b.objectType)
             {
-                PhysicsObject circle =
-                    a.objectType == ObjectType.Ball ? a : b;
+                PhysicsObject circle = a.objectType == ObjectType.Ball ? a : b;
+                PhysicsObject box = a.objectType == ObjectType.Box ? a : b;
 
-                PhysicsObject box =
-                    a.objectType == ObjectType.Box ? a : b;
-
-                // Ellipsens centrum är dess Position.
-                Vector2D ellipseCenter = circle.Position;
-
-                float cos = MathF.Cos(box.Rotation);
-                float sin = MathF.Sin(box.Rotation);
+                float cosBox = MathF.Cos(box.Rotation);
+                float sinBox = MathF.Sin(box.Rotation);
 
                 // Ellipsens centrum i boxens lokala koordinater.
-                Vector2D relative = ellipseCenter - box.Position;
+                Vector2D relative = circle.Position - box.Position;
+                float localX = relative.X * cosBox + relative.Y * sinBox;
+                float localY = -relative.X * sinBox + relative.Y * cosBox;
 
-                float localX = relative.X * cos + relative.Y * sin;
-                float localY = -relative.X * sin + relative.Y * cos;
+                // Riktning från ellipsen mot boxen längs boxens lokala X- och Y-axel.
+                float signX = localX >= 0f ? -1f : 1f;
+                float signY = localY >= 0f ? -1f : 1f;
 
-                // Närmaste punkt på boxen.
-                float closestX = Math.Clamp(
-                    localX, -box.HalfWidth, box.HalfWidth);
+                // 1. Testa boxens två egna axlar (X och Y) först.
+                Vector2D worldAxisX = new Vector2D(signX * cosBox, signX * sinBox);
+                float radiusX = GetEllipseSupportRadius(circle, worldAxisX);
+                float overlapX = box.HalfWidth + radiusX - MathF.Abs(localX);
+                if (overlapX <= 0f)
+                    return false;
 
-                float closestY = Math.Clamp(
-                    localY, -box.HalfHeight, box.HalfHeight);
+                Vector2D worldAxisY = new Vector2D(-signY * sinBox, signY * cosBox);
+                float radiusY = GetEllipseSupportRadius(circle, worldAxisY);
+                float overlapY = box.HalfHeight + radiusY - MathF.Abs(localY);
+                if (overlapY <= 0f)
+                    return false;
 
-                // Omvandla punkten till världens koordinater.
-                Vector2D closestPoint = box.Position + new Vector2D(
-                    closestX * cos - closestY * sin,
-                    closestX * sin + closestY * cos);
+                Vector2D bestLocalNormal;
+                float minOverlap;
 
-                Vector2D difference = closestPoint - ellipseCenter;
-                float distance = difference.Length();
-
-                Vector2D ellipseToBox;
-
-                if (distance > 0.0001f)
+                if (overlapX < overlapY)
                 {
-                    Vector2D direction = difference / distance;
-
-                    float ellipseExtent = GetEllipseSupportRadius(circle, direction);
-
-                    if (distance >= ellipseExtent)
-                        return false;
-
-                    ellipseToBox = direction;
-                    penetration = ellipseExtent - distance;
+                    bestLocalNormal = new Vector2D(signX, 0f);
+                    minOverlap = overlapX;
                 }
                 else
                 {
-                    // Ellipsens centrum ligger inuti boxen.
-                    float distanceX = box.HalfWidth - MathF.Abs(localX);
-                    float distanceY = box.HalfHeight - MathF.Abs(localY);
-
-                    Vector2D outward;
-
-                    if (distanceX < distanceY)
-                    {
-                        float sign = localX >= 0f ? 1f : -1f;
-
-                        outward = new Vector2D(
-                            sign * cos,
-                            sign * sin);
-
-                        closestPoint = box.Position + new Vector2D(
-                            sign * box.HalfWidth * cos - localY * sin,
-                            sign * box.HalfWidth * sin + localY * cos);
-
-                        penetration =
-                            distanceX + GetEllipseSupportRadius(circle, outward);
-                    }
-                    else
-                    {
-                        float sign = localY >= 0f ? 1f : -1f;
-
-                        outward = new Vector2D(
-                            -sign * sin,
-                            sign * cos);
-
-                        closestPoint = box.Position + new Vector2D(
-                            localX * cos - sign * box.HalfHeight * sin,
-                            localX * sin + sign * box.HalfHeight * cos);
-
-                        penetration =
-                            distanceY + GetEllipseSupportRadius(circle, outward);
-                    }
-
-                    ellipseToBox = outward * -1f;
+                    bestLocalNormal = new Vector2D(0f, signY);
+                    minOverlap = overlapY;
                 }
+
+                // 2. Testa hörnkvadranten (vinklarna mellan X-axeln och Y-axeln mot närmaste hörn).
+                float minAngle, maxAngle;
+                if (signX > 0f && signY > 0f)
+                {
+                    minAngle = 0f;
+                    maxAngle = MathF.PI * 0.5f;
+                }
+                else if (signX < 0f && signY > 0f)
+                {
+                    minAngle = MathF.PI * 0.5f;
+                    maxAngle = MathF.PI;
+                }
+                else if (signX < 0f && signY < 0f)
+                {
+                    minAngle = MathF.PI;
+                    maxAngle = MathF.PI * 1.5f;
+                }
+                else
+                {
+                    minAngle = MathF.PI * 1.5f;
+                    maxAngle = MathF.PI * 2f;
+                }
+
+                // Vektor från närmaste boxhörn till ellipsens centrum (i boxens lokala koordinater).
+                float vx = localX - (-signX * box.HalfWidth);
+                float vy = localY - (-signY * box.HalfHeight);
+
+                float bestAngle = (minAngle + maxAngle) * 0.5f;
+                float bestCornerOverlap = float.MaxValue;
+
+                const int coarseSteps = 8;
+                for (int i = 0; i <= coarseSteps; i++)
+                {
+                    float angle = minAngle + (maxAngle - minAngle) * i / coarseSteps;
+                    float cosA = MathF.Cos(angle);
+                    float sinA = MathF.Sin(angle);
+
+                    Vector2D worldAxis = new Vector2D(
+                        cosA * cosBox - sinA * sinBox,
+                        cosA * sinBox + sinA * cosBox);
+
+                    float overlap = GetEllipseSupportRadius(circle, worldAxis) + vx * cosA + vy * sinA;
+                    if (overlap <= 0f)
+                        return false; // Ellipsen missar hörnet i luften – ingen kollision.
+
+                    if (overlap < bestCornerOverlap)
+                    {
+                        bestCornerOverlap = overlap;
+                        bestAngle = angle;
+                    }
+                }
+
+                static void GetEllipseDerivatives(PhysicsObject body, float angle, out float g, out float gPrime, out float gDoublePrime)
+                {
+                    float alpha = angle - body.Rotation;
+                    float cos = MathF.Cos(alpha);
+                    float sin = MathF.Sin(alpha);
+                    float cos2 = cos * cos;
+                    float sin2 = sin * sin;
+
+                    float a2 = body.HalfWidth * body.HalfWidth;
+                    float b2 = body.HalfHeight * body.HalfHeight;
+                    float diff = a2 - b2;
+
+                    g = MathF.Sqrt(a2 * cos2 + b2 * sin2);
+                    if (g < 0.0001f)
+                    {
+                        gPrime = 0f;
+                        gDoublePrime = 0f;
+                        return;
+                    }
+
+                    gPrime = -(diff * sin * cos) / g;
+                    gDoublePrime = -(diff * (a2 * cos2 * cos2 - b2 * sin2 * sin2)) / (g * g * g);
+                }
+
+                // Finjustera hörnnormalen med Newtons metod.
+                for (int iter = 0; iter < 6; iter++)
+                {
+                    GetEllipseDerivatives(circle, bestAngle + box.Rotation, out _, out float gPrime, out float gDoublePrime);
+
+                    float cosA = MathF.Cos(bestAngle);
+                    float sinA = MathF.Sin(bestAngle);
+
+                    float oPrime = gPrime - vx * sinA + vy * cosA;
+                    float oDoublePrime = gDoublePrime - vx * cosA - vy * sinA;
+
+                    if (MathF.Abs(oDoublePrime) < 0.0001f)
+                        break;
+
+                    float step = Math.Clamp(oPrime / oDoublePrime, -0.25f, 0.25f);
+                    bestAngle = Math.Clamp(bestAngle - step, minAngle, maxAngle);
+
+                    if (MathF.Abs(step) < 0.00001f)
+                        break;
+                }
+
+                float finalCos = MathF.Cos(bestAngle);
+                float finalSin = MathF.Sin(bestAngle);
+                Vector2D finalWorldAxis = new Vector2D(
+                    finalCos * cosBox - finalSin * sinBox,
+                    finalCos * sinBox + finalSin * cosBox);
+
+                float finalCornerOverlap = GetEllipseSupportRadius(circle, finalWorldAxis) + vx * finalCos + vy * finalSin;
+                if (finalCornerOverlap <= 0f)
+                    return false;
+
+                if (finalCornerOverlap < minOverlap)
+                {
+                    minOverlap = finalCornerOverlap;
+                    bestLocalNormal = new Vector2D(finalCos, finalSin);
+                }
+
+                // 3. Omvandla normalen till världskoordinater (från ellips mot box).
+                Vector2D ellipseToBox = new Vector2D(
+                    bestLocalNormal.X * cosBox - bestLocalNormal.Y * sinBox,
+                    bestLocalNormal.X * sinBox + bestLocalNormal.Y * cosBox);
 
                 // Normalen ska alltid peka från A mot B.
                 normal = a.objectType == ObjectType.Ball
                     ? ellipseToBox
                     : ellipseToBox * -1f;
 
-                // Kontaktpunkt = ellipsens verkliga ytterpunkt mot boxen.
-                contactPoint = GetEllipseSupportPoint(circle, ellipseToBox);
+                penetration = minOverlap;
+
+                // Kontaktpunkt = mittpunkten mellan ellipsens ytterpunkt och närmaste punkt på boxens yta.
+                Vector2D pointOnEllipse = GetEllipseSupportPoint(circle, ellipseToBox);
+                Vector2D relPoint = pointOnEllipse - box.Position;
+                float epLocalX = Math.Clamp(relPoint.X * cosBox + relPoint.Y * sinBox, -box.HalfWidth, box.HalfWidth);
+                float epLocalY = Math.Clamp(-relPoint.X * sinBox + relPoint.Y * cosBox, -box.HalfHeight, box.HalfHeight);
+
+                Vector2D pointOnBox = box.Position + new Vector2D(
+                    epLocalX * cosBox - epLocalY * sinBox,
+                    epLocalX * sinBox + epLocalY * cosBox);
+
+                contactPoint = (pointOnEllipse + pointOnBox) * 0.5f;
 
                 return true;
             }
@@ -581,7 +760,7 @@ namespace _2d_fysik_motor
 
             for (int i = 0; i < points.Length; i++)
             {
-                if (bestValue - Vector2D.Dot(points[i], supportDirection) > 0.001f)
+                if (bestValue - Vector2D.Dot(points[i], supportDirection) > 0.15f)
                     continue;
 
                 float tangentProjection = Vector2D.Dot(points[i], tangent);
